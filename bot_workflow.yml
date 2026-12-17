@@ -1,0 +1,71 @@
+name: Builder Bot (always-on)
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    concurrency:
+      group: bot-single-instance
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          mkdir -p builds data
+
+      - name: Restore database
+        run: |
+          if [ -f data/builder_bot.db ]; then
+            cp data/builder_bot.db builder_bot.db
+            echo "Database restored"
+          else
+            echo "First run — no database yet"
+          fi
+
+      - name: Download template binary
+        run: |
+          curl -sL -o gmsd_template "https://github.com/swagatronad/broodskoibo/releases/download/template/gmsd_template" || true
+          if [ -f gmsd_template ] && [ -s gmsd_template ]; then
+            chmod +x gmsd_template
+            echo "Template downloaded: $(wc -c < gmsd_template) bytes"
+          else
+            echo "WARNING: Template not found. Build commands will fail."
+          fi
+
+      - name: Run bot
+        run: |
+          timeout 45m python bot.py || true
+
+      - name: Save database
+        if: always()
+        run: |
+          if [ -f builder_bot.db ]; then
+            mkdir -p data
+            cp builder_bot.db data/builder_bot.db
+          fi
+
+      - name: Commit database
+        if: always()
+        run: |
+          if [ -f data/builder_bot.db ]; then
+            git config user.name "Builder Bot"
+            git config user.email "bot@swagatronad.github.io"
+            git add data/builder_bot.db || true
+            git diff --staged --quiet || git commit -m "auto: save bot database"
+            git push || true
+          fi
